@@ -451,7 +451,7 @@ function sparks(canvas) {
 }
 
 /* ---------- WELCOME / ENTRY ---------- */
-const APP_VERSION = '2026.11.28.1';
+const APP_VERSION = '2026.11.28.2';
 const SHARE_URL = 'https://stignatiussschool-ship-it.github.io/sundayschoolexamprep/';
 const VERSION_URL = new URL('version.json', SHARE_URL).href;
 let checkingUpdate = false;
@@ -515,8 +515,8 @@ function showWelcome(mode) {
     try { await navigator.clipboard.writeText(SHARE_URL); alert('Website link copied. You can paste it into WhatsApp.'); }
     catch(e) { prompt('Copy this website link:', SHARE_URL); }
   };
-  startBook.onclick = () => showEntry(mode);
-  startBook.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showEntry(mode); } };
+  startBook.onclick = () => showEntry(mode || (me() ? 'student' : undefined));
+  startBook.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showEntry(mode || (me() ? 'student' : undefined)); } };
 }
 function showEntry(mode) {
   mem.resumeActive = false; save();
@@ -557,19 +557,14 @@ function studentCard() {
     <p class="muted" style="margin:0 0 14px">${esc(clsName(cur.cls))}${cur.last ? ' · last on ' + esc(lastLabel(cur.last)) : ''}</p>
     <div class="row">
       <button class="btn btn-primary" id="w-cont">Continue where I stopped</button>
-      <button class="btn btn-ghost" id="w-reset">Start from the beginning</button>
+      <button class="btn btn-ghost" id="w-reset">Start Fresh</button>
     </div>
     <div id="w-confirm"></div>
     <div class="row" style="margin-top:12px"><button class="btn btn-ghost" id="w-other">Not ${esc(cur.name.split(' ')[0])}? Choose another student</button></div>
   </div>`;
   document.getElementById('w-cont').onclick = () => resume();
   document.getElementById('w-other').onclick = () => chooser();
-  document.getElementById('w-reset').onclick = () => {
-    document.getElementById('w-confirm').innerHTML = `<div class="confirm"><p>This clears all of ${esc(cur.name.split(' ')[0])}'s saved answers on this phone. Start again from the beginning?</p>
-      <div class="row"><button class="btn btn-primary" id="w-yes">Yes, reset</button><button class="btn btn-ghost" id="w-no">Cancel</button></div></div>`;
-    document.getElementById('w-no').onclick = () => document.getElementById('w-confirm').innerHTML = '';
-    document.getElementById('w-yes').onclick = () => { me().answers = {}; me().last = null; save(); toast('Progress cleared'); goHome(); };
-  };
+  document.getElementById('w-reset').onclick = () => goHome();
 }
 function loginForm() {
   const P = document.getElementById('w-panel'); const has = Object.keys(mem.students).length;
@@ -617,10 +612,10 @@ function resume() {
   if (me()) { me().seen = Date.now(); save(); }
   if (!l) return goHome();
   if (l.screen === 'classes') return showClasses();
-  if (l.screen === 'quiz') return showQuiz(l.c, l.si, l.ui, l.qi);
-  if (l.screen === 'mode') return showMode(l.c, l.si, l.ui);
-  if (l.screen === 'study') return showStudy(l.c, l.si, l.ui, l.kind);
-  if (l.screen === 'paper') return showPaper(l.c, l.set, l.view || 'paper');
+  if (l.screen === 'quiz') { showHub(l.c, 'ch'); if (hasWritten(clsData(l.c).sections[l.si].units[l.ui])) showMode(l.c,l.si,l.ui); return showQuiz(l.c, l.si, l.ui, l.qi); }
+  if (l.screen === 'mode') { showHub(l.c,'ch'); return showMode(l.c, l.si, l.ui); }
+  if (l.screen === 'study') { showHub(l.c,'ch'); showMode(l.c,l.si,l.ui); return showStudy(l.c, l.si, l.ui, l.kind); }
+  if (l.screen === 'paper') { showHub(l.c,'sp'+pk(clsData(l.c).papers.find(x=>x.no===l.set))); return showPaper(l.c, l.set, l.view || 'paper'); }
   if (l.screen === 'hub') return showHub(l.c, l.tab || 'ch');
   goHome();
 }
@@ -892,17 +887,58 @@ function showPaper(c, set, view) {
   scrollTo(0, 0);
 }
 
+/* ---------- browser navigation ---------- */
+// Keep history entries at screen level, not for every question or answer.
+const routes = {showWelcome, showEntry, chooser, studentCard, loginForm, showClasses, showHub, showMode, showStudy, showQuiz, showPaper};
+let restoringRoute = false, activeRoute = null;
+function routeGroup(name, args) {
+  if (name === 'showQuiz' || name === 'showStudy') return name + ':' + args.slice(0,3).join(':');
+  if (name === 'showHub') return name + ':' + args[0];
+  if (name === 'showPaper') return name + ':' + args[0];
+  return name;
+}
+function routeRecord(name, args) {
+  const r = {examRoute:true, name, args, student:mem.current || null};
+  const same = activeRoute && routeGroup(activeRoute.name,activeRoute.args) === routeGroup(name,args) && activeRoute.student === r.student;
+  try {
+    if (!activeRoute || same) history.replaceState(r, '');
+    else history.pushState(r, '');
+  } catch(e) { /* navigation still works without browser history */ }
+  activeRoute = r;
+}
+function routed(name) {
+  return function(...args) {
+    // Entry renders its own panel; record the actual panel only once.
+    if (name === 'showEntry') return routes[name](...args);
+    if (!restoringRoute) routeRecord(name,args);
+    return routes[name](...args);
+  };
+}
+showWelcome=routed('showWelcome'); showEntry=routed('showEntry'); chooser=routed('chooser');
+studentCard=routed('studentCard'); loginForm=routed('loginForm'); showClasses=routed('showClasses');
+showHub=routed('showHub'); showMode=routed('showMode'); showStudy=routed('showStudy');
+showQuiz=routed('showQuiz'); showPaper=routed('showPaper');
+window.addEventListener('popstate', e => {
+  const r=e.state;
+  if (!r || !r.examRoute || !Object.prototype.hasOwnProperty.call(routes,r.name)) return;
+  restoringRoute=true; activeRoute=r;
+  try {
+    if (r.student && mem.students[r.student]) {mem.current=r.student; save();}
+    if (['chooser','studentCard','loginForm'].includes(r.name)) {
+      routes.showEntry(r.name==='loginForm'?'new':r.name==='studentCard'?'student':'choose');
+    } else routes[r.name](...r.args);
+  } catch(err) { routes.showWelcome(); }
+  finally { restoringRoute=false; }
+});
 /* ---------- boot ---------- */
-// No automatic update checks or background redirects.
+// Always open the welcome screen. Existing students choose whether to resume.
+showWelcome();
 if (location.protocol !== 'https:' && location.protocol !== 'http:') {
-  showWelcome();
   const notice = document.createElement('div');
   notice.className = 'card';
   notice.innerHTML = `<p>This is a local copy. For reliable access, open the official website.</p><a href="${SHARE_URL}">Open official Examination Companion</a>`;
   $app.prepend(notice);
-} else if (mem.resumeActive && me() && me().last) {
-  try { resume(); } catch(e) { showWelcome(); }
-} else { showWelcome(); }
+}
 </script>
 
 </body>
