@@ -339,7 +339,7 @@ function migrate() {
 function save() { try { localStorage.setItem(KEY, JSON.stringify(mem)); } catch (e) {} }
 load();
 const me = () => mem.students[mem.current];
-function setLast(last) { if (me()) { me().last = last; save(); } }
+function setLast(last) { if (me()) { me().last = last; mem.resumeActive = true; save(); } }
 
 /* ---------- helpers ---------- */
 const clsData = c => DATA.find(x => x.c === c);
@@ -451,28 +451,38 @@ function sparks(canvas) {
 }
 
 /* ---------- WELCOME / ENTRY ---------- */
-const APP_VERSION = '2026.11.16.3';
-const VERSION_URL = './version.json';
-let updatePromptShown = false;
+const APP_VERSION = '2026.11.28.1';
 const SHARE_URL = 'https://stignatiussschool-ship-it.github.io/sundayschoolexamprep/';
+const VERSION_URL = new URL('version.json', SHARE_URL).href;
+let checkingUpdate = false;
 async function checkForUpdates(manual = false) {
-  if (updatePromptShown && !manual) return;
-  if (!navigator.onLine) { if (manual) alert('You are offline. Please connect to the internet and try again.'); return; }
+  if (manual !== true || checkingUpdate || document.getElementById('app-update-dialog')) return;
+  checkingUpdate = true;
   try {
     const r = await fetch(VERSION_URL + '?t=' + Date.now(), {cache:'no-store'});
-    if (!r.ok) { if (manual) alert('Unable to check for updates right now.'); return; }
+    if (!r.ok) throw new Error('Version unavailable');
     const latest = await r.json();
-    if (!latest.version || latest.version <= APP_VERSION) { if (manual) alert('You are using the latest version (' + APP_VERSION + ').'); return; }
-    updatePromptShown = true;
+    const parts = x => String(x).split('.').map(Number);
+    const a = parts(latest.version), b = parts(APP_VERSION);
+    if (!latest.version || a.some(x => !Number.isFinite(x))) throw new Error('Invalid version');
+    let newer = false;
+    for (let i=0; i<Math.max(a.length,b.length); i++) { const diff=(a[i]||0)-(b[i]||0); if(diff){newer=diff>0;break;} }
+    if (!newer) { alert('You are using the latest version (' + APP_VERSION + ').'); return; }
     const box = document.createElement('div');
-    box.className = 'modal'; box.setAttribute('role','dialog'); box.setAttribute('aria-label','Update available');
-    box.innerHTML = `<div class="sheet"><h2>New version available</h2><p>An updated Exam Companion is ready. Your saved student profiles and progress will be kept on this device.</p><div class="row"><button class="btn btn-primary" id="app-update-now">Update Now</button><button class="btn btn-ghost" id="app-update-later">Later</button></div></div>`;
+    box.id = 'app-update-dialog'; box.className = 'modal'; box.setAttribute('role','dialog'); box.setAttribute('aria-label','Update available');
+    box.innerHTML = `<div class="sheet"><h2>New version available</h2><p>Your saved profiles and progress will be kept when updating on the same browser and website.</p><div class="row"><button class="btn btn-primary" id="app-update-now">Update Now</button><button class="btn btn-ghost" id="app-update-later">Later</button></div></div>`;
     document.body.appendChild(box);
-    box.querySelector('#app-update-later').onclick = () => box.remove();
-    box.querySelector('#app-update-now').onclick = () => { location.replace(location.pathname + '?v=' + encodeURIComponent(latest.version)); };
-  } catch (e) { if (manual) alert('Unable to check for updates. Please try again later.'); }
+    const close = () => { box.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = e => { if(e.key === 'Escape') close(); };
+    document.addEventListener('keydown', onKey);
+    box.onclick = e => { if(e.target === box) close(); };
+    box.querySelector('#app-update-later').onclick = close;
+    box.querySelector('#app-update-now').onclick = () => { save(); close(); const url = new URL(SHARE_URL); url.searchParams.set('v',latest.version); location.assign(url.href); };
+  } catch(e) { alert('Unable to check for updates. Please try again later.'); }
+  finally { checkingUpdate = false; }
 }
 function showWelcome(mode) {
+  mem.resumeActive = false; save();
   $app.innerHTML = `
   <section class="hero welcome-hero"><canvas id="sp"></canvas>
     <div class="wrap hero-in welcome-in">
@@ -509,6 +519,7 @@ function showWelcome(mode) {
   startBook.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showEntry(mode); } };
 }
 function showEntry(mode) {
+  mem.resumeActive = false; save();
   $app.innerHTML = `<header class="top"><div class="wrap top-in"><button class="icon-btn" id="entry-back" aria-label="Back to welcome">←</button><div class="t"><b>MJSSA Exam Companion</b><span>Student registration &amp; learning</span></div></div></header>
     <main class="wrap stack"><div id="w-panel"></div>
     <div class="card"><h3 style="font-size:18px;color:var(--wine)">How it works</h3>
@@ -605,6 +616,7 @@ function resume() {
   const l = me()?.last;
   if (me()) { me().seen = Date.now(); save(); }
   if (!l) return goHome();
+  if (l.screen === 'classes') return showClasses();
   if (l.screen === 'quiz') return showQuiz(l.c, l.si, l.ui, l.qi);
   if (l.screen === 'mode') return showMode(l.c, l.si, l.ui);
   if (l.screen === 'study') return showStudy(l.c, l.si, l.ui, l.kind);
@@ -881,11 +893,16 @@ function showPaper(c, set, view) {
 }
 
 /* ---------- boot ---------- */
-showWelcome();
-// window.addEventListener('focus', checkForUpdates);
-// document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdates(); });
-// setInterval(checkForUpdates, 15 * 60 * 1000);
-// setTimeout(checkForUpdates, 2500);
+// No automatic update checks or background redirects.
+if (location.protocol !== 'https:' && location.protocol !== 'http:') {
+  showWelcome();
+  const notice = document.createElement('div');
+  notice.className = 'card';
+  notice.innerHTML = `<p>This is a local copy. For reliable access, open the official website.</p><a href="${SHARE_URL}">Open official Examination Companion</a>`;
+  $app.prepend(notice);
+} else if (mem.resumeActive && me() && me().last) {
+  try { resume(); } catch(e) { showWelcome(); }
+} else { showWelcome(); }
 </script>
 
 </body>
